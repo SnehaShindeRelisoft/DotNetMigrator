@@ -1,0 +1,41 @@
+{
+  "rules": [
+    {
+      "id": "sqlclient-package-move",
+      "diagnosticIds": [ "CS0234", "CS0246" ],
+      "symbol": "System.Data.SqlClient",
+      "tfms": [ "net10.0", "net10.0-windows" ],
+      "projectTypes": [ "*" ],
+      "kind": "replace-using",
+      "from": "System.Data.SqlClient",
+      "to": "Microsoft.Data.SqlClient"
+    },
+    {
+      "id": "httpcontext-current",
+      "diagnosticIds": [ "CS0103", "CS0117", "CS0234", "CS1061" ],
+      "symbol": "HttpContext.Current",
+      "tfms": [ "net10.0", "net10.0-windows" ],
+      "projectTypes": [ "*" ],
+      "kind": "report-only",
+      "leftover": "HttpContext.Current is out of scope (no 1:1 ambient context port)."
+    },
+    {
+      "id": "binaryformatter-unsupported",
+      "diagnosticIds": [ "SYSLIB0011", "CS0619", "CS0234" ],
+      "symbol": "System.Runtime.Serialization.Formatters.Binary.BinaryFormatter",
+      "tfms": [ "net10.0", "net10.0-windows" ],
+      "projectTypes": [ "*" ],
+      "kind": "report-only",
+      "leftover": "BinaryFormatter is not supported on net10. Leave as a leftover; do not invent a serializer."
+    },
+    {
+      "id": "webforms-page",
+      "diagnosticIds": [ "CS0234", "CS0246" ],
+      "symbol": "System.Web.UI",
+      "tfms": [ "net10.0", "net10.0-windows" ],
+      "projectTypes": [ "*" ],
+      "kind": "report-only",
+      "leftover": "System.Web.UI / WebForms APIs are out of scope."
+    }
+  ]
+}

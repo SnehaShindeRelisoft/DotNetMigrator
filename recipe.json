@@ -1,0 +1,13 @@
+{
+  "targetFramework": "net10.0",
+  "sdkVersion": "10.0.x",
+  "useUpgradeAssistant": true,
+  "upgradePackages": true,
+  "modernizeVeracodePipelines": true,
+  "runTests": true,
+  "scaffoldWeb": false,
+  "skipPackageAudit": false,
+  "packageOverrides": {},
+  "catalogExtras": [],
+  "namespaceMappings": {}
+}
