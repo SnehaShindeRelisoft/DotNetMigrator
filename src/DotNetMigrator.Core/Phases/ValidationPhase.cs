@@ -35,6 +35,7 @@ public sealed class ValidationPhase
         {
             result.Notes.Add("Dry-run: skipped build, tests, and AI.");
             result.Outcome = MigrationOutcome.DryRun;
+            result.BuildSucceeded = true;
             result.FinalBuildSucceeded = true;
             return result;
         }
@@ -44,67 +45,92 @@ public sealed class ValidationPhase
         result.LastExitCode = build.ExitCode;
 
         string? snapshotPath = null;
-        if (!build.Succeeded && !settings.SkipAi && _syntaxFixClient.IsAvailable)
+        try
         {
-            // Create a working snapshot so we can restore the repo on catastrophic failures (tests failed or AI gone wrong).
+            if (!build.Succeeded && !settings.SkipAi && _syntaxFixClient.IsAvailable)
+            {
+                // Create a working snapshot so we can restore the repo on catastrophic failures (tests failed or AI gone wrong).
+                try
+                {
+                    snapshotPath = CreateRepositorySnapshot(repo);
+                    result.Notes.Add($"Created local snapshot: {snapshotPath}");
+                }
+                catch (Exception ex)
+                {
+                    result.Notes.Add($"Failed to create repository snapshot: {ex.Message}");
+                    snapshotPath = null;
+                }
+
+                build = await RepairWithAiAsync(repo, build, settings, result, aiPatchedFiles, snapshotPath, cancellationToken);
+            }
+            else if (!build.Succeeded && !_syntaxFixClient.IsAvailable && !settings.SkipAi)
+            {
+                result.Notes.Add("No AI API key is configured (set GEMINI_API_KEY or OPENAI_API_KEY); compiler errors were left unfixed.");
+            }
+
+            result.FinalBuildSucceeded = build.Succeeded;
+            result.BuildSucceeded = build.Succeeded;
+            result.RemainingErrors = build.Diagnostics.Take(12).Select(item => item.Display).ToList();
+
+            if (build.Succeeded && settings.RunTests)
+            {
+                var tests = _sandbox.Test(repo);
+                result.TestsRan = tests.Attempted;
+                result.TestsSucceeded = tests.Succeeded;
+                result.FailedTests = tests.FailedTests.ToList();
+                if (tests.Attempted && !tests.Succeeded)
+                {
+                    result.Notes.Add("Tests failed. Rolling back AI-patched files (compile-only is not enough).");
+                    RollbackAllAiPatches(repo, snapshotPath, aiPatchedFiles, result);
+
+                    result.TestsSucceeded = false;
+                    result.FinalBuildSucceeded = false;
+                    result.Outcome = MigrationOutcome.Failed;
+                    return result;
+                }
+            }
+
+            result.Outcome = !result.FinalBuildSucceeded
+                ? MigrationOutcome.Failed
+                : result.Rollbacks > 0
+                    ? MigrationOutcome.SucceededWithRollbacks
+                    : MigrationOutcome.Succeeded;
+            return result;
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(snapshotPath))
+            {
+                DeleteSnapshot(snapshotPath);
+            }
+        }
+    }
+
+    private static void RollbackAllAiPatches(
+        string repositoryPath,
+        string? snapshotPath,
+        HashSet<string> aiPatchedFiles,
+        RepositoryValidationResult result)
+    {
+        var allReverted = true;
+        foreach (var file in aiPatchedFiles.ToArray())
+        {
+            allReverted &= TryRollbackFile(repositoryPath, file, snapshotPath, result, []);
+        }
+
+        if (!allReverted && !string.IsNullOrWhiteSpace(snapshotPath))
+        {
             try
             {
-                snapshotPath = CreateRepositorySnapshot(repo);
-                result.Notes.Add($"Created local snapshot: {snapshotPath}");
+                RestoreRepositorySnapshot(repositoryPath, snapshotPath, result);
             }
             catch (Exception ex)
             {
-                result.Notes.Add($"Failed to create repository snapshot: {ex.Message}");
-                snapshotPath = null;
-            }
-
-            build = await RepairWithAiAsync(repo, build, settings, result, aiPatchedFiles, snapshotPath, cancellationToken);
-        }
-        else if (!build.Succeeded && !_syntaxFixClient.IsAvailable && !settings.SkipAi)
-        {
-            result.Notes.Add("OPENAI_API_KEY is not set; compiler errors were left unfixed.");
-        }
-
-        result.FinalBuildSucceeded = build.Succeeded;
-        result.RemainingErrors = build.Diagnostics.Take(12).Select(item => item.Display).ToList();
-
-        // Clean up snapshot if present and build succeeded; otherwise keep for potential restore.
-        if (!string.IsNullOrWhiteSpace(snapshotPath) && result.FinalBuildSucceeded)
-        {
-            try
-            {
-                DeleteSnapshot(snapshotPath);
-                result.Notes.Add("Deleted local snapshot after successful build.");
-            }
-            catch { }
-        }
-
-        if (build.Succeeded && settings.RunTests)
-        {
-            var tests = _sandbox.Test(repo);
-            result.TestsRan = tests.Attempted;
-            result.TestsSucceeded = tests.Succeeded;
-            if (tests.Attempted && !tests.Succeeded)
-            {
-                result.Notes.Add("Tests failed. Rolling back AI-patched files (compile-only is not enough).");
-                foreach (var file in aiPatchedFiles.ToArray())
-                {
-                    RollbackFile(repo, file, result, []);
-                }
-
-                result.TestsSucceeded = false;
-                result.FinalBuildSucceeded = false;
-                result.Outcome = MigrationOutcome.Failed;
-                return result;
+                result.Notes.Add($"Snapshot restore failed: {ex.Message}");
             }
         }
 
-        result.Outcome = !result.FinalBuildSucceeded
-            ? MigrationOutcome.Failed
-            : result.Rollbacks > 0
-                ? MigrationOutcome.SucceededWithRollbacks
-                : MigrationOutcome.Succeeded;
-        return result;
+        aiPatchedFiles.Clear();
     }
 
     private async Task<BuildAttemptResult> RepairWithAiAsync(
@@ -170,12 +196,20 @@ public sealed class ValidationPhase
             }
             catch (Exception ex)
             {
-                result.Notes.Add($"OpenAI request failed for '{Path.GetFileName(filePath)}': {ex.Message}");
+                result.Notes.Add($"AI request failed for '{Path.GetFileName(filePath)}': {ex.Message}");
                 // On transient AI errors, prefer to restore the snapshot to avoid partial edits.
                 if (!string.IsNullOrWhiteSpace(snapshotPath))
                 {
-                    try { RestoreRepositorySnapshot(repo, snapshotPath, result); result.Notes.Add("Restored repository from snapshot after AI error."); }
-                    catch { }
+                    try
+                    {
+                        RestoreRepositorySnapshot(repo, snapshotPath, result);
+                        aiPatchedFiles.Clear();
+                        result.Notes.Add("Restored repository from snapshot after AI error.");
+                    }
+                    catch (Exception restoreEx)
+                    {
+                        result.Notes.Add($"Snapshot restore failed: {restoreEx.Message}");
+                    }
                 }
 
                 build = _sandbox.Build(repo);
@@ -206,22 +240,27 @@ public sealed class ValidationPhase
             {
                 result.Notes.Add(
                     $"AI patch failed compilation for '{Path.GetFileName(filePath)}' ({diagnostic.ErrorCode}). Rolling back.");
-                // Prefer git checkout rollback when available; otherwise keep snapshot-based restore available.
-                try
+                // Prefer git checkout rollback when available; otherwise restore the file from the snapshot.
+                var reverted = TryRollbackFile(repo, filePath, snapshotPath, result, rolledBack);
+                if (!reverted && !string.IsNullOrWhiteSpace(snapshotPath))
                 {
-                    RollbackFile(repo, filePath, result, rolledBack);
-                }
-                catch
-                {
-                    // If rollback failed, try full snapshot restore as a last resort.
-                    if (!string.IsNullOrWhiteSpace(snapshotPath))
+                    try
                     {
-                        try { RestoreRepositorySnapshot(repo, snapshotPath, result); result.Notes.Add("Restored repository from snapshot after failed AI patch."); }
-                        catch { }
+                        RestoreRepositorySnapshot(repo, snapshotPath, result);
+                        aiPatchedFiles.Clear();
+                        reverted = true;
+                    }
+                    catch (Exception restoreEx)
+                    {
+                        result.Notes.Add($"Snapshot restore failed: {restoreEx.Message}");
                     }
                 }
 
-aiPatchedFiles.Remove(filePath);
+                if (reverted)
+                {
+                    aiPatchedFiles.Remove(filePath);
+                }
+
                 build = _sandbox.Build(repo);
                 result.LastExitCode = build.ExitCode;
                 continue;
@@ -280,32 +319,69 @@ aiPatchedFiles.Remove(filePath);
             : Path.GetFullPath(Path.Combine(repositoryPath, diagnosticPath));
     }
 
-    private static void RollbackFile(
+    private static bool TryRollbackFile(
         string repositoryPath,
         string filePath,
+        string? snapshotPath,
+        RepositoryValidationResult result,
+        HashSet<string> rolledBack)
+    {
+        try
+        {
+            return RollbackFile(repositoryPath, filePath, snapshotPath, result, rolledBack);
+        }
+        catch (Exception ex)
+        {
+            result.Notes.Add($"Rollback failed for '{Path.GetFileName(filePath)}': {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool RollbackFile(
+        string repositoryPath,
+        string filePath,
+        string? snapshotPath,
         RepositoryValidationResult result,
         HashSet<string> rolledBack)
     {
         rolledBack.Add(filePath);
-        if (!IsGitRepository(repositoryPath))
-        {
-            result.Notes.Add($"Cannot git checkout '{filePath}' because the target is not a Git repository.");
-            return;
-        }
-
         var relative = Path.GetRelativePath(repositoryPath, filePath).Replace('\\', '/');
-        var process = ExternalProcess.Run(
-            "git",
-            ["checkout", "--", relative],
-            repositoryPath,
-            TimeSpan.FromSeconds(30));
-
-        if (process.ExitCode != 0)
+        if (IsGitRepository(repositoryPath))
         {
-            throw new InvalidOperationException(
-                $"git checkout failed for '{relative}'. {process.CombinedOutput.Trim()}");
+            var process = ExternalProcess.Run(
+                "git",
+                ["checkout", "--", relative],
+                repositoryPath,
+                TimeSpan.FromSeconds(30));
+
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"git checkout failed for '{relative}'. {process.CombinedOutput.Trim()}");
+            }
+
+            RecordRollback(result, relative);
+            return true;
         }
 
+        if (!string.IsNullOrWhiteSpace(snapshotPath))
+        {
+            var snapshotFile = Path.Combine(snapshotPath, Path.GetRelativePath(repositoryPath, filePath));
+            if (File.Exists(snapshotFile))
+            {
+                File.Copy(snapshotFile, filePath, overwrite: true);
+                RecordRollback(result, relative);
+                result.Notes.Add($"Restored '{relative}' from local snapshot (not a Git repository).");
+                return true;
+            }
+        }
+
+        result.Notes.Add($"Cannot roll back '{relative}': target is not a Git repository and no snapshot copy exists.");
+        return false;
+    }
+
+    private static void RecordRollback(RepositoryValidationResult result, string relative)
+    {
         result.Rollbacks++;
         result.RolledBackFiles.Add(relative);
     }

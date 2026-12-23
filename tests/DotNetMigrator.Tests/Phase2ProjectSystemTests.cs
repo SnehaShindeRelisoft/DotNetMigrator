@@ -272,6 +272,78 @@ public sealed class Phase2ProjectSystemTests
         }
     }
 
+    [Fact]
+    public void Legacy_project_references_are_preserved_by_sdk_conversion()
+    {
+        var copy = Path.Combine(Path.GetTempPath(), "dnm-pref-" + Guid.NewGuid().ToString("N"));
+        var core = Path.Combine(copy, "Core");
+        var app = Path.Combine(copy, "App");
+        Directory.CreateDirectory(core);
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(core, "Core.csproj"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <PropertyGroup>
+                <OutputType>Library</OutputType>
+                <RootNamespace>Core</RootNamespace>
+                <AssemblyName>Core</AssemblyName>
+                <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+              </PropertyGroup>
+              <ItemGroup>
+                <Compile Include="Greeter.cs" />
+              </ItemGroup>
+              <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(core, "Greeter.cs"),
+            "namespace Core { public static class Greeter { public static string Hi() { return \"hi\"; } } }\n");
+        File.WriteAllText(Path.Combine(app, "App.csproj"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <RootNamespace>App</RootNamespace>
+                <AssemblyName>App</AssemblyName>
+                <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+              </PropertyGroup>
+              <ItemGroup>
+                <Compile Include="Program.cs" />
+              </ItemGroup>
+              <ItemGroup>
+                <ProjectReference Include="..\Core\Core.csproj">
+                  <Project>{11111111-1111-1111-1111-111111111111}</Project>
+                  <Name>Core</Name>
+                </ProjectReference>
+              </ItemGroup>
+              <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(app, "Program.cs"),
+            "using Core; namespace App { public static class Program { public static void Main() { System.Console.WriteLine(Greeter.Hi()); } } }\n");
+        File.WriteAllText(Path.Combine(copy, "Legacy.sln"),
+            """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core", "Core\Core.csproj", "{11111111-1111-1111-1111-111111111111}"
+            EndProject
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "App\App.csproj", "{22222222-2222-2222-2222-222222222222}"
+            EndProject
+            """);
+        try
+        {
+            var result = RunPhase2(copy);
+            Assert.True(result.RestoreSucceeded, result.RestoreOutput);
+            var appXml = File.ReadAllText(Path.Combine(app, "App.csproj"));
+            Assert.Contains("<ProjectReference Include=\"..\\Core\\Core.csproj\"", appXml, StringComparison.Ordinal);
+            AssertBuild(copy);
+        }
+        finally
+        {
+            TryDelete(copy);
+        }
+    }
+
     private static void TryDelete(string path)
     {
         try

@@ -24,6 +24,7 @@ Exit code **0** only if every **enabled** gate passed. The process **must not** 
 | Diagnostic-driven Roslyn catalog | Semantic-unaware string replace as core |
 | Simple config + host stub | Auth / modules / session / IIS 1:1 |
 | Build + test gates | Runtime / prod equivalence |
+| Pre-migration baseline build/test comparison | Guaranteeing baseline tooling on every legacy machine |
 | Capped AI + file rollback | AI as the migrator |
 | Leftover report + CI fixtures | 100% of arbitrary legacy apps |
 | Veracode / YAML (phase 6) | Treating YAML as the migration |
@@ -62,6 +63,15 @@ Exit code **0** only if every **enabled** gate passed. The process **must not** 
 
 See `fixtures/` and `fixtures/expected-outcomes.json`.
 
+## Baseline (pre-migration)
+
+Before writing files, the pipeline attempts a build (and tests when possible) on a **temporary copy** of the repository. The baseline is **best effort**:
+
+- SDK-style projects use `dotnet build` / `dotnet test`.
+- Legacy projects use `msbuild /restore` when Visual Studio Build Tools is available.
+- If the toolchain is unavailable, the reason is recorded and migration continues.
+- Baseline vs migrated comparison (build errors, failed test names) is performed **only when the baseline was captured**; a pre-existing failure is reported separately from a migration regression.
+
 | Fixture | Role |
 |---|---|
 | `net48-library` | Legacy net48 class library (old csproj) |
@@ -84,4 +94,4 @@ Do not start by growing namespace maps or AI. That automates guessing, not upgra
 
 ## AI
 
-Capped last-resort compiler mop with git rollback. **Not** the migrator. Static `System.Web` string replace is **not** the main engine.
+Capped last-resort compiler mop with git rollback, using Gemini or OpenAI. **Not** the migrator. Static `System.Web` string replace is **not** the main engine.

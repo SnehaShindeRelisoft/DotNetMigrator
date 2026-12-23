@@ -38,6 +38,12 @@ public static class MigrationDashboard
             var name = Path.GetFileName(repo.RepositoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             WriteColored($"  {name}", ConsoleColor.White);
             Console.WriteLine($"    Path              : {repo.RepositoryPath}");
+            if (!string.IsNullOrWhiteSpace(repo.CloneUrl))
+            {
+                var branch = string.IsNullOrWhiteSpace(repo.CloneBranch) ? string.Empty : $" (branch {repo.CloneBranch})";
+                Console.WriteLine($"    Source            : {repo.CloneUrl}{branch}");
+            }
+
             Console.WriteLine($"    Analyze           : {repo.UpgradableProjects} upgradable / {repo.UnsupportedProjects} unsupported");
             Console.WriteLine($"    Safety            : {(repo.SafetyPassed ? "PASS" : "FAIL")}");
             Console.WriteLine($"    SDK conversions   : {repo.ProjectsConverted}");
@@ -47,6 +53,9 @@ public static class MigrationDashboard
             Console.WriteLine($"    Roslyn catalog    : {repo.FilesMutated} rule application(s)");
             Console.WriteLine($"    Web stub files    : {repo.WebFilesWritten}");
             Console.WriteLine($"    YAML files        : {repo.YamlFilesTouched}");
+            Console.WriteLine($"    Baseline build    : {DescribeBaselineBuild(repo.Baseline)}");
+            Console.WriteLine($"    Baseline tests    : {DescribeBaselineTests(repo.Baseline)}");
+            Console.WriteLine($"    Baseline compare  : {DescribeBaselineComparison(repo.BaselineComparison)}");
             Console.WriteLine($"    Initial build     : {DescribeBuild(repo.Validation.InitialBuildSucceeded, repo.Validation.LastExitCode)}");
             Console.WriteLine($"    Tests             : {DescribeTests(repo.Validation)}");
             Console.WriteLine($"    AI fix attempts   : {repo.Validation.AiAttempts}");
@@ -68,6 +77,23 @@ public static class MigrationDashboard
             foreach (var note in repo.Validation.Notes.Take(4))
             {
                 Console.WriteLine($"      note: {note}");
+            }
+
+            foreach (var detail in repo.BaselineComparison.Details.Take(4))
+            {
+                Console.WriteLine($"      comparison: {detail}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(repo.Baseline.BuildReason)
+                && repo.Baseline.BuildStatus is BaselineBuildStatus.Unavailable)
+            {
+                Console.WriteLine($"      baseline: {repo.Baseline.BuildReason}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(repo.Baseline.TestReason)
+                && repo.Baseline.TestStatus is BaselineTestStatus.Unavailable)
+            {
+                Console.WriteLine($"      baseline: {repo.Baseline.TestReason}");
             }
 
             foreach (var error in repo.Validation.RemainingErrors.Take(5))
@@ -111,6 +137,40 @@ public static class MigrationDashboard
 
     private static string DescribeBuild(bool succeeded, int exitCode) =>
         succeeded ? "PASS" : $"FAIL (exit {exitCode})";
+
+    private static string DescribeBaselineBuild(BaselineResult baseline) => baseline.BuildStatus switch
+    {
+        BaselineBuildStatus.Succeeded => "PASS",
+        BaselineBuildStatus.Failed => $"FAIL (exit {baseline.BuildExitCode})",
+        BaselineBuildStatus.Unavailable => "UNAVAILABLE",
+        _ => "SKIPPED",
+    };
+
+    private static string DescribeBaselineTests(BaselineResult baseline) => baseline.TestStatus switch
+    {
+        BaselineTestStatus.Passed => "PASS",
+        BaselineTestStatus.Failed => $"FAIL (exit {baseline.TestExitCode})",
+        BaselineTestStatus.NotApplicable => "N/A (no test projects)",
+        BaselineTestStatus.Unavailable => "UNAVAILABLE",
+        _ => "SKIPPED",
+    };
+
+    private static string DescribeBaselineComparison(BaselineComparisonResult comparison)
+    {
+        if (!comparison.Performed)
+        {
+            return "not performed (no baseline captured or migration halted)";
+        }
+
+        if (comparison.RegressionDetected)
+        {
+            return "REGRESSION DETECTED";
+        }
+
+        return comparison.PreexistingFailures
+            ? "no regression (pre-existing failures)"
+            : "no regression";
+    }
 
     private static string DescribeTests(RepositoryValidationResult validation)
     {

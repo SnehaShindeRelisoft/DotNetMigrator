@@ -71,6 +71,7 @@ public static class MigrationContract
 
         lines.Add("");
         lines.Add("Golden fixtures: fixtures/ (see fixtures/expected-outcomes.json).");
+        lines.Add("Pre-migration baseline build/tests are best-effort; comparison runs only when captured.");
         lines.Add("AI is a capped last-resort compiler mop with git rollback, not the migrator.");
         lines.Add("Static System.Web string replace is not the main engine.");
         lines.Add("Exit 0 only if enabled gates pass. Never print SUCCESS on a red build.");

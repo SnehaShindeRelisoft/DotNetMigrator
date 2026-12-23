@@ -33,13 +33,29 @@ internal static class ExternalProcess
             using var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException($"Failed to start '{fileName}'.");
 
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
-            if (!process.WaitForExit((int)(timeout ?? TimeSpan.FromMinutes(5)).TotalMilliseconds))
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            using var timeoutCts = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(5));
+
+            try
+            {
+                process.WaitForExitAsync(timeoutCts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
             {
                 try
                 {
                     process.Kill(entireProcessTree: true);
+                    process.WaitForExit(5000);
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                try
+                {
+                    Task.WhenAll(stdoutTask, stderrTask).Wait(TimeSpan.FromSeconds(5));
                 }
                 catch
                 {
@@ -49,7 +65,8 @@ internal static class ExternalProcess
                 throw new TimeoutException($"'{fileName}' exceeded the allotted time in '{workingDirectory}'.");
             }
 
-            return new ExternalProcessResult(process.ExitCode, stdout, stderr);
+            Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
+            return new ExternalProcessResult(process.ExitCode, stdoutTask.Result, stderrTask.Result);
         }
         catch (Exception ex) when (ex is not InvalidOperationException and not TimeoutException)
         {

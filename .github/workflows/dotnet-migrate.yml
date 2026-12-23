@@ -1,0 +1,232 @@
+name: DotNetMigrator
+
+on:
+  workflow_call:
+    inputs:
+      target_repository:
+        description: "Target GitHub repository in owner/name form. Empty uses the caller repository."
+        required: false
+        type: string
+        default: ""
+      target_ref:
+        description: "Branch, tag, or SHA to migrate. Empty uses the target repository's default branch."
+        required: false
+        type: string
+        default: ""
+      base_branch:
+        description: "Pull request base branch. Empty uses the target repository's default branch."
+        required: false
+        type: string
+        default: ""
+      target_framework:
+        description: "Destination target framework."
+        required: false
+        type: string
+        default: "net10.0"
+      use_ai:
+        description: "Enable Gemini AI repairs when GEMINI_API_KEY is available."
+        required: false
+        type: boolean
+        default: false
+      use_upgrade_assistant:
+        description: "Install and use upgrade-assistant for legacy projects."
+        required: false
+        type: boolean
+        default: false
+      create_pull_request:
+        description: "Create a branch, commit, push, and pull request when migration succeeds."
+        required: false
+        type: boolean
+        default: true
+      branch_name:
+        description: "Migration branch name. Empty generates dotnet-migrator/run-<id>-<attempt>."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      GEMINI_API_KEY:
+        required: false
+      TARGET_REPO_TOKEN:
+        required: false
+      TOOL_REPO_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      target_repository:
+        description: "Target GitHub repository in owner/name form. Empty uses this repository."
+        required: false
+        type: string
+        default: ""
+      target_ref:
+        description: "Branch, tag, or SHA to migrate. Empty uses the target repository's default branch."
+        required: false
+        type: string
+        default: ""
+      base_branch:
+        description: "Pull request base branch. Empty uses the target repository's default branch."
+        required: false
+        type: string
+        default: ""
+      target_framework:
+        description: "Destination target framework."
+        required: false
+        type: string
+        default: "net10.0"
+      use_ai:
+        description: "Enable Gemini AI repairs when GEMINI_API_KEY is available."
+        required: false
+        type: boolean
+        default: false
+      use_upgrade_assistant:
+        description: "Install and use upgrade-assistant for legacy projects."
+        required: false
+        type: boolean
+        default: false
+      create_pull_request:
+        description: "Create a branch, commit, push, and pull request when migration succeeds."
+        required: false
+        type: boolean
+        default: true
+      branch_name:
+        description: "Migration branch name. Empty generates dotnet-migrator/run-<id>-<attempt>."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TARGET_REPOSITORY: ${{ inputs.target_repository || github.repository }}
+      TARGET_REF: ${{ inputs.target_ref }}
+      BASE_BRANCH: ${{ inputs.base_branch }}
+      TARGET_FRAMEWORK: ${{ inputs.target_framework }}
+    steps:
+      - name: Resolve target repository refs
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.TARGET_REPO_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${TARGET_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Invalid target repository: ${TARGET_REPOSITORY}" >&2
+            exit 1
+          fi
+          default_branch="$(gh repo view "${TARGET_REPOSITORY}" --json defaultBranchRef --jq '.defaultBranchRef.name')"
+          if [[ -z "${default_branch}" ]]; then
+            echo "Could not resolve the default branch for ${TARGET_REPOSITORY}." >&2
+            exit 1
+          fi
+          echo "default_branch=${default_branch}" >> "${GITHUB_OUTPUT}"
+          echo "target_ref=${TARGET_REF:-${default_branch}}" >> "${GITHUB_OUTPUT}"
+          echo "base_branch=${BASE_BRANCH:-${default_branch}}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout target repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.target_repository || github.repository }}
+          ref: ${{ steps.resolve.outputs.target_ref }}
+          path: target
+          token: ${{ secrets.TARGET_REPO_TOKEN || github.token }}
+          persist-credentials: true
+
+      - name: Checkout DotNetMigrator
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tool
+          token: ${{ secrets.TOOL_REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install upgrade-assistant
+        if: ${{ inputs.use_upgrade_assistant }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet tool install --global upgrade-assistant
+          echo "${HOME}/.dotnet/tools" >> "${GITHUB_PATH}"
+
+      - name: Build DotNetMigrator
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish tool/src/DotNetMigrator.CLI/DotNetMigrator.CLI.csproj \
+            --configuration Release \
+            --output "${RUNNER_TEMP}/dotnetmigrator"
+
+      - name: Run DotNetMigrator
+        id: migrate
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          USE_AI: ${{ inputs.use_ai }}
+          USE_UPGRADE_ASSISTANT: ${{ inputs.use_upgrade_assistant }}
+        run: |
+          set -uo pipefail
+          args=(
+            --path "${GITHUB_WORKSPACE}/target"
+            --target-framework "${TARGET_FRAMEWORK}"
+            --upgrade-packages
+            --report "${GITHUB_WORKSPACE}/migration-report.json"
+          )
+          if [[ "${USE_AI}" == "true" ]]; then
+            if [[ -z "${GEMINI_API_KEY:-}" ]]; then
+              echo "::warning::use_ai is enabled but GEMINI_API_KEY is not set; AI repairs will be skipped."
+            fi
+          else
+            args+=(--skip-ai)
+          fi
+          if [[ "${USE_UPGRADE_ASSISTANT}" == "true" ]]; then
+            args+=(--use-upgrade-assistant)
+          fi
+
+          set +e
+          dotnet "${RUNNER_TEMP}/dotnetmigrator/DotNetMigrator.CLI.dll" "${args[@]}"
+          exit_code=$?
+          set -e
+          echo "exit_code=${exit_code}" >> "${GITHUB_OUTPUT}"
+          exit "${exit_code}"
+
+      - name: Upload migration report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dotnet-migrator-report
+          path: migration-report.json
+          if-no-files-found: warn
+
+      - name: Create migration pull request
+        if: ${{ success() && inputs.create_pull_request && steps.migrate.outputs.exit_code == '0' }}
+        id: pull_request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.TARGET_REPO_TOKEN || github.token }}
+          REPORT_PATH: ${{ github.workspace }}/migration-report.json
+          TARGET_DIR: ${{ github.workspace }}/target
+          BASE_BRANCH: ${{ steps.resolve.outputs.base_branch }}
+          PR_BRANCH: ${{ inputs.branch_name || format('dotnet-migrator/run-{0}-{1}', github.run_id, github.run_attempt) }}
+          PR_TITLE: "${{ format('chore: migrate to {0} with DotNetMigrator', inputs.target_framework) }}"
+          REPORT_ARTIFACT: dotnet-migrator-report
+        run: |
+          set -euo pipefail
+          bash tool/scripts/github-migrate-pr.sh \
+            --target-dir "${TARGET_DIR}" \
+            --report "${REPORT_PATH}" \
+            --repository "${TARGET_REPOSITORY}" \
+            --base "${BASE_BRANCH}" \
+            --branch "${PR_BRANCH}" \
+            --title "${PR_TITLE}" \
+            --artifact "${REPORT_ARTIFACT}" \
+            --target-framework "${TARGET_FRAMEWORK}"

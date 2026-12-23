@@ -32,10 +32,16 @@ public sealed class MigrationRecipe
     public bool UpgradePackages { get; set; } = true;
 
     [JsonPropertyName("modernizeVeracodePipelines")]
-    public bool ModernizeVeracodePipelines { get; set; }
+    public bool ModernizeVeracodePipelines { get; set; } = true;
+
+    [JsonPropertyName("enableYamlSnapshots")]
+    public bool EnableYamlSnapshots { get; set; }
 
     [JsonPropertyName("runTests")]
     public bool RunTests { get; set; } = true;
+
+    [JsonPropertyName("captureBaseline")]
+    public bool CaptureBaseline { get; set; } = true;
 
     [JsonPropertyName("scaffoldWeb")]
     public bool ScaffoldWeb { get; set; }

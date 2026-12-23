@@ -23,6 +23,16 @@ internal static class ProjectFileDiscovery
             .ToArray();
     }
 
+    public static string? FindSolutionFile(string root)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        return Directory.EnumerateFiles(fullRoot, "*.sln", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(fullRoot, "*.slnx", SearchOption.TopDirectoryOnly))
+            .OrderBy(file => Path.GetExtension(file).Equals(".slnx", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            .ThenBy(file => file, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+    }
+
     public static bool IsIgnoredPath(string root, string filePath)
     {
         var relative = Path.GetRelativePath(root, filePath);

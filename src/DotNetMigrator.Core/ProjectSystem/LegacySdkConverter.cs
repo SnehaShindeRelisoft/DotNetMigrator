@@ -30,6 +30,11 @@ internal static class LegacySdkConverter
         var tfm = TfmPinning.ResolveTfm(targetFramework, useWpf || useWinForms || string.Equals(outputType, "WinExe", StringComparison.OrdinalIgnoreCase));
 
         var packages = PackagesConfigConverter.ReadPackages(Path.Combine(projectDirectory, "packages.config"));
+        var projectReferences = CsprojXml.Locals(doc, "ProjectReference")
+            .Select(el => CsprojXml.Attr(el, "Include"))
+            .Where(include => include.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         var assemblyInfo = Directory.EnumerateFiles(projectDirectory, "AssemblyInfo.cs", SearchOption.AllDirectories)
             .Any(path => !ProjectFileDiscovery.IsIgnoredPath(projectDirectory, path));
 
@@ -83,6 +88,18 @@ internal static class LegacySdkConverter
             }
 
             project.Add(itemGroup);
+        }
+
+        if (projectReferences.Length > 0)
+        {
+            var referenceGroup = new XElement("ItemGroup");
+            foreach (var reference in projectReferences)
+            {
+                referenceGroup.Add(new XElement("ProjectReference",
+                    new XAttribute("Include", reference)));
+            }
+
+            project.Add(referenceGroup);
         }
 
         var output = new XDocument(new XDeclaration("1.0", "utf-8", "yes"), project);

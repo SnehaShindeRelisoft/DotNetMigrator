@@ -8,9 +8,78 @@ public enum MigrationOutcome
     Failed,
 }
 
+public enum BaselineBuildStatus
+{
+    NotAttempted,
+    Succeeded,
+    Failed,
+    Unavailable,
+}
+
+public enum BaselineTestStatus
+{
+    NotAttempted,
+    NotApplicable,
+    Passed,
+    Failed,
+    Unavailable,
+}
+
+public sealed class BaselineResult
+{
+    public string BuildMechanism { get; set; } = "none";
+
+    public BaselineBuildStatus BuildStatus { get; set; } = BaselineBuildStatus.NotAttempted;
+
+    public string BuildReason { get; set; } = string.Empty;
+
+    public int BuildExitCode { get; set; }
+
+    public List<string> BuildErrors { get; set; } = [];
+
+    public BaselineTestStatus TestStatus { get; set; } = BaselineTestStatus.NotAttempted;
+
+    public string TestReason { get; set; } = string.Empty;
+
+    public int TestExitCode { get; set; }
+
+    public List<string> FailedTests { get; set; } = [];
+
+    public bool BuildCaptured => BuildStatus is BaselineBuildStatus.Succeeded or BaselineBuildStatus.Failed;
+
+    public bool TestsCaptured => TestStatus is BaselineTestStatus.Passed or BaselineTestStatus.Failed;
+}
+
+public sealed class BaselineComparisonResult
+{
+    public bool Performed { get; set; }
+
+    public bool BuildCompared { get; set; }
+
+    public bool TestsCompared { get; set; }
+
+    public bool RegressionDetected { get; set; }
+
+    public bool PreexistingFailures { get; set; }
+
+    public bool BuildRegression { get; set; }
+
+    public bool TestsRegression { get; set; }
+
+    public List<string> Details { get; set; } = [];
+}
+
 public sealed class RepositoryMigrationResult
 {
     public required string RepositoryPath { get; init; }
+
+    public string? CloneUrl { get; set; }
+
+    public string? CloneBranch { get; set; }
+
+    public bool? CloneSucceeded { get; set; }
+
+    public List<string> CloneNotes { get; } = [];
 
     public bool SafetyPassed { get; set; }
 
@@ -36,6 +105,10 @@ public sealed class RepositoryMigrationResult
 
     public RepositoryValidationResult Validation { get; set; } = new();
 
+    public BaselineResult Baseline { get; set; } = new();
+
+    public BaselineComparisonResult BaselineComparison { get; set; } = new();
+
     public MigrationOutcome Outcome => Validation.Outcome;
 }
 
@@ -44,6 +117,8 @@ public sealed class RepositoryValidationResult
     public string RepositoryPath { get; set; } = string.Empty;
 
     public bool InitialBuildSucceeded { get; set; }
+
+    public bool BuildSucceeded { get; set; }
 
     public bool FinalBuildSucceeded { get; set; }
 
@@ -64,6 +139,8 @@ public sealed class RepositoryValidationResult
     public bool TestsRan { get; set; }
 
     public bool TestsSucceeded { get; set; } = true;
+
+    public List<string> FailedTests { get; set; } = [];
 
     public MigrationOutcome Outcome { get; set; } = MigrationOutcome.Failed;
 }

@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using DotNetMigrator.Core.Infrastructure;
 
 namespace DotNetMigrator.Core.Validation;
@@ -29,25 +30,65 @@ internal sealed class DotNetBuildSandbox
         var workingDirectory = Path.GetFullPath(repositoryPath);
         if (!LooksLikeTestRepo(workingDirectory))
         {
-            return new TestAttemptResult(Attempted: false, Succeeded: true, ExitCode: 0, Output: string.Empty);
+            return new TestAttemptResult(
+                Attempted: false,
+                Succeeded: true,
+                ExitCode: 0,
+                Output: string.Empty,
+                FailedTests: []);
         }
 
-        var arguments = new List<string> { "test", "--nologo", "--verbosity", "minimal", "--no-restore" };
-        var entry = FindBuildEntry(workingDirectory);
-        if (entry is not null)
+        var resultsDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "dotnetmigrator_testresults_" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(resultsDirectory);
+        try
         {
-            arguments.Insert(1, entry);
-        }
+            var arguments = new List<string>
+            {
+                "test",
+                "--nologo",
+                "--verbosity",
+                "minimal",
+                "--no-restore",
+                "--logger",
+                "trx;LogFileName=results.trx",
+                "--results-directory",
+                resultsDirectory,
+            };
+            var entry = FindBuildEntry(workingDirectory);
+            if (entry is not null)
+            {
+                arguments.Insert(1, entry);
+            }
 
-        var process = ExternalProcess.Run("dotnet", arguments, workingDirectory, TimeSpan.FromMinutes(10));
-        return new TestAttemptResult(
-            Attempted: true,
-            Succeeded: process.ExitCode == 0,
-            ExitCode: process.ExitCode,
-            Output: process.CombinedOutput);
+            var process = ExternalProcess.Run("dotnet", arguments, workingDirectory, TimeSpan.FromMinutes(10));
+            var trxPath = Path.Combine(resultsDirectory, "results.trx");
+            var failedTests = ParseFailedTests(trxPath);
+            return new TestAttemptResult(
+                Attempted: true,
+                Succeeded: process.ExitCode == 0,
+                ExitCode: process.ExitCode,
+                Output: process.CombinedOutput,
+                FailedTests: failedTests);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(resultsDirectory))
+                {
+                    Directory.Delete(resultsDirectory, recursive: true);
+                }
+            }
+            catch
+            {
+                // temp cleanup is best effort
+            }
+        }
     }
 
-    private static bool LooksLikeTestRepo(string repositoryPath)
+    internal static bool LooksLikeTestRepo(string repositoryPath)
     {
         foreach (var csproj in Directory.EnumerateFiles(repositoryPath, "*.csproj", SearchOption.AllDirectories))
         {
@@ -69,21 +110,42 @@ internal sealed class DotNetBuildSandbox
         return false;
     }
 
-    private static string? FindBuildEntry(string repositoryPath)
+    internal static string? FindBuildEntry(string repositoryPath)
     {
-        var solutions = Directory.GetFiles(repositoryPath, "*.sln", SearchOption.TopDirectoryOnly);
-        if (solutions.Length == 1)
+        var solution = ProjectFileDiscovery.FindSolutionFile(repositoryPath);
+        if (solution is not null)
         {
-            return solutions[0];
-        }
-
-        if (solutions.Length > 1)
-        {
-            return solutions.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).First();
+            return solution;
         }
 
         var projects = Directory.GetFiles(repositoryPath, "*.csproj", SearchOption.TopDirectoryOnly);
         return projects.Length == 1 ? projects[0] : null;
+    }
+
+    private static IReadOnlyList<string> ParseFailedTests(string trxPath)
+    {
+        if (!File.Exists(trxPath))
+        {
+            return [];
+        }
+
+        try
+        {
+            var doc = XDocument.Load(trxPath);
+            return doc
+                .Descendants()
+                .Where(el => el.Name.LocalName.Equals("UnitTestResult", StringComparison.Ordinal))
+                .Where(el => string.Equals(((string?)el.Attribute("outcome"))?.Trim(), "Failed", StringComparison.OrdinalIgnoreCase))
+                .Select(el => ((string?)el.Attribute("testName"))?.Trim() ?? string.Empty)
+                .Where(name => name.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch
+        {
+            return [];
+        }
     }
 }
 
@@ -98,4 +160,9 @@ internal sealed record BuildAttemptResult(
         Diagnostics.Where(item => !string.IsNullOrWhiteSpace(item.FilePath)).ToArray();
 }
 
-internal sealed record TestAttemptResult(bool Attempted, bool Succeeded, int ExitCode, string Output);
+internal sealed record TestAttemptResult(
+    bool Attempted,
+    bool Succeeded,
+    int ExitCode,
+    string Output,
+    IReadOnlyList<string> FailedTests);

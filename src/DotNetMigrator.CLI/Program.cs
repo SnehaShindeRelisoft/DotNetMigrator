@@ -2,6 +2,7 @@
 using CommandLine.Text;
 using DotNetMigrator.CLI;
 using DotNetMigrator.Core.Contract;
+using DotNetMigrator.Core.Infrastructure;
 using DotNetMigrator.Core.Models;
 using DotNetMigrator.Core.Phases;
 using DotNetMigrator.Core.Reporting;
@@ -38,8 +39,9 @@ static async Task<int> RunAsync(Options options)
 
         NormalizePathAlias(options);
         ValidateOptions(options);
-        var targets = ResolveTargets(options);
         var recipe = MigrationRecipe.LoadOrDefault(options.Recipe);
+        var clone = CloneAdoRepositoryIfRequested(options);
+        var targets = clone is null ? ResolveTargets(options) : new[] { clone.ClonePath };
         var settings = MergeSettings(options, recipe);
 
         if (options.Analyze)
@@ -48,6 +50,18 @@ static async Task<int> RunAsync(Options options)
         }
 
         var report = await new MigrationPipeline().ExecuteAsync(targets, settings);
+        if (clone is not null)
+        {
+            AnnotateCloneResult(report, clone);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.Report))
+        {
+            var reportPath = Path.GetFullPath(options.Report);
+            MigrationReportJson.WriteFile(report, reportPath);
+            Console.WriteLine($"Report written to: {reportPath}");
+        }
+
         MigrationDashboard.Write(report);
         var exit = ProcessExitCodes.FromReport(report);
         if (exit != ProcessExitCodes.GatesPassed)
@@ -62,6 +76,8 @@ static async Task<int> RunAsync(Options options)
         or FileNotFoundException
         or InvalidOperationException
         or ArgumentException
+        or IOException
+        or UnauthorizedAccessException
         or System.Text.Json.JsonException)
     {
         Console.Error.WriteLine(ex.Message);
@@ -132,9 +148,11 @@ static MigrationSettings MergeSettings(Options options, MigrationRecipe recipe)
         UpgradePackages = upgradePackages,
         SkipPackageAudit = options.SkipPackageAudit || recipe.SkipPackageAudit,
         RunTests = runTests,
+        CaptureBaseline = !options.SkipBaseline && recipe.CaptureBaseline,
         SkipAi = options.SkipAi,
         ScaffoldWeb = options.ScaffoldWeb || recipe.ScaffoldWeb,
         ModernizeVeracodePipelines = options.ModernizeVeracodePipelines || recipe.ModernizeVeracodePipelines,
+        EnableYamlSnapshots = options.YamlSnapshots || recipe.EnableYamlSnapshots,
         ProjectName = options.ProjectName,
         Recipe = recipe,
     };
@@ -152,6 +170,17 @@ static void ValidateOptions(Options options)
 {
     var hasPath = !string.IsNullOrWhiteSpace(options.Path);
     var hasBulk = !string.IsNullOrWhiteSpace(options.Bulk);
+    var hasAdo = !string.IsNullOrWhiteSpace(options.AdoUrl);
+
+    if (hasAdo)
+    {
+        if (hasBulk)
+        {
+            throw new ArgumentException("--ado-url cannot be combined with --bulk.");
+        }
+
+        return;
+    }
 
     if (hasPath == hasBulk)
     {
@@ -162,6 +191,54 @@ static void ValidateOptions(Options options)
     {
         throw new FileNotFoundException($"Recipe file was not found: {options.Recipe}", options.Recipe);
     }
+}
+
+static CloneResult? CloneAdoRepositoryIfRequested(Options options)
+{
+    if (string.IsNullOrWhiteSpace(options.AdoUrl))
+    {
+        return null;
+    }
+
+    var destination = !string.IsNullOrWhiteSpace(options.Path)
+        ? Path.GetFullPath(options.Path)
+        : Path.Combine(Path.GetTempPath(), "dotnetmigrator-ado", DeriveRepositoryName(options.AdoUrl));
+
+    var clone = AdoRepositoryCloner.Clone(options.AdoUrl, destination, options.AdoBranch);
+    if (!clone.Succeeded)
+    {
+        var detail = string.IsNullOrWhiteSpace(clone.Output) ? clone.Error : $"{clone.Error} {clone.Output.Trim()}";
+        throw new InvalidOperationException($"ADO clone failed: {detail}");
+    }
+
+    var branch = string.IsNullOrWhiteSpace(clone.Branch) ? string.Empty : $" (branch {clone.Branch})";
+    Console.WriteLine($"Cloned '{clone.SourceUrl}'{branch} -> {clone.ClonePath}");
+    return clone;
+}
+
+static void AnnotateCloneResult(MigrationRunReport report, CloneResult clone)
+{
+    foreach (var repository in report.Repositories)
+    {
+        repository.CloneUrl = clone.SourceUrl;
+        repository.CloneBranch = clone.Branch;
+        repository.CloneSucceeded = clone.Succeeded;
+        repository.CloneNotes.Add($"Cloned to {clone.ClonePath}.");
+    }
+}
+
+static string DeriveRepositoryName(string url)
+{
+    var trimmed = url.Trim().TrimEnd('/', '\\');
+    var last = trimmed.Split('/', '\\', ':').LastOrDefault(segment => !string.IsNullOrWhiteSpace(segment)) ?? "repo";
+    if (last.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+    {
+        last = last[..^4];
+    }
+
+    var invalid = Path.GetInvalidFileNameChars();
+    var sanitized = new string(last.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray());
+    return string.IsNullOrWhiteSpace(sanitized) ? "repo" : sanitized;
 }
 
 static IReadOnlyList<string> ResolveTargets(Options options)

@@ -99,12 +99,26 @@ public sealed class RoslynCatalogRule
         }
 
         if (!string.IsNullOrWhiteSpace(Symbol)
-            && message.IndexOf(Symbol, StringComparison.OrdinalIgnoreCase) < 0
+            && !MessageContainsSymbol(message, Symbol)
             && (From is null || message.IndexOf(From, StringComparison.OrdinalIgnoreCase) < 0))
         {
             return false;
         }
 
         return true;
+    }
+
+    private static bool MessageContainsSymbol(string message, string symbol)
+    {
+        if (message.Contains(symbol, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Compiler messages often split member access into separate quoted tokens, e.g.
+        // "'HttpContext' does not contain a definition for 'Current'".
+        var segments = symbol.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return segments.Length > 1
+            && segments.All(segment => message.Contains(segment, StringComparison.OrdinalIgnoreCase));
     }
 }

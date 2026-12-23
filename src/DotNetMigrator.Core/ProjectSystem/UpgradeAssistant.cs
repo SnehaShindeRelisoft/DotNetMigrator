@@ -6,23 +6,29 @@ namespace DotNetMigrator.Core.ProjectSystem;
 
 internal static class UpgradeAssistant
 {
-    private static readonly object InstallLock = new();
     private static string? _resolvedExe;
 
     public static void TryUpgrade(string csprojPath, MigrationSettings settings, StructuringResult result)
     {
+        if (!settings.UseUpgradeAssistant)
+        {
+            return;
+        }
+
         var projectDir = Path.GetDirectoryName(csprojPath)!;
 
         if (settings.DryRun)
         {
-            result.Notes.Add($"Would ensure upgrade-assistant is installed, then upgrade '{Path.GetFileName(csprojPath)}'.");
+            result.Notes.Add($"Would run upgrade-assistant on '{Path.GetFileName(csprojPath)}' (if installed), then convert.");
             return;
         }
 
-        var exe = EnsureInstalled(result);
+        var exe = FindInstalled(result);
         if (string.IsNullOrWhiteSpace(exe))
         {
-            result.Notes.Add("upgrade-assistant could not be installed; using built-in SDK conversion.");
+            result.Notes.Add(
+                "upgrade-assistant is not installed and will not be installed automatically. " +
+                "Install it with 'dotnet tool install -g upgrade-assistant' or omit --use-upgrade-assistant; using built-in SDK conversion.");
             return;
         }
 
@@ -51,55 +57,21 @@ internal static class UpgradeAssistant
             $"upgrade-assistant failed for '{Path.GetFileName(csprojPath)}' (exit {upgrade.ExitCode}); using built-in SDK conversion.");
     }
 
-    private static string? EnsureInstalled(StructuringResult result)
+    private static string? FindInstalled(StructuringResult result)
     {
-        lock (InstallLock)
+        if (!string.IsNullOrWhiteSpace(_resolvedExe) && File.Exists(_resolvedExe))
         {
-            if (!string.IsNullOrWhiteSpace(_resolvedExe) && File.Exists(_resolvedExe))
-            {
-                return _resolvedExe;
-            }
-
-            var existing = FindExecutable();
-            if (existing is not null)
-            {
-                _resolvedExe = existing;
-                result.Notes.Add($"Using upgrade-assistant at '{existing}'.");
-                return existing;
-            }
-
-            result.Notes.Add("upgrade-assistant not found. Installing with: dotnet tool install -g upgrade-assistant");
-            var install = ExternalProcess.Run(
-                "dotnet",
-                ["tool", "install", "-g", "upgrade-assistant"],
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                TimeSpan.FromMinutes(3));
-
-            if (install.ExitCode != 0)
-            {
-                var output = install.CombinedOutput;
-                if (output.Contains("already installed", StringComparison.OrdinalIgnoreCase))
-                {
-                    result.Notes.Add("upgrade-assistant is already installed as a global tool.");
-                }
-                else
-                {
-                    result.Notes.Add("dotnet tool install failed; trying update...");
-                    ExternalProcess.Run(
-                        "dotnet",
-                        ["tool", "update", "-g", "upgrade-assistant"],
-                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                        TimeSpan.FromMinutes(3));
-                }
-            }
-            else
-            {
-                result.Notes.Add("Installed upgrade-assistant as a global dotnet tool.");
-            }
-
-            _resolvedExe = FindExecutable();
             return _resolvedExe;
         }
+
+        var existing = FindExecutable();
+        if (existing is not null)
+        {
+            _resolvedExe = existing;
+            result.Notes.Add($"Using upgrade-assistant at '{existing}'.");
+        }
+
+        return existing;
     }
 
     private static string? FindExecutable()

@@ -1,6 +1,0 @@
-@TestingAIUpgrade_HostAddress = http://localhost:5249
-
-GET {{TestingAIUpgrade_HostAddress}}/weatherforecast/
-Accept: application/json
-
-###

@@ -26,10 +26,10 @@ internal static class RestoreGate
 
     private static string? FindEntry(string repositoryPath)
     {
-        var solutions = Directory.GetFiles(repositoryPath, "*.sln", SearchOption.TopDirectoryOnly);
-        if (solutions.Length >= 1)
+        var solution = ProjectFileDiscovery.FindSolutionFile(repositoryPath);
+        if (solution is not null)
         {
-            return solutions.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).First();
+            return solution;
         }
 
         var projects = Directory.GetFiles(repositoryPath, "*.csproj", SearchOption.TopDirectoryOnly);

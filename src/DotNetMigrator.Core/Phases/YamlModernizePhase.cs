@@ -16,6 +16,12 @@ public sealed class YamlModernizePhase
     public YamlModernizeResult Execute(string repositoryPath, MigrationSettings settings)
     {
         var result = new YamlModernizeResult();
+        if (!settings.ModernizeVeracodePipelines)
+        {
+            result.Notes.Add("Pipeline YAML modernization is disabled by settings.");
+            return result;
+        }
+
         try
         {
             var files = EnumerateYaml(repositoryPath).ToArray();

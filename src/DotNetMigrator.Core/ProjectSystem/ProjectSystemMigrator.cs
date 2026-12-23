@@ -54,7 +54,7 @@ public sealed class ProjectSystemMigrator
 
         foreach (var csproj in projects)
         {
-            if (IsLegacy(csproj))
+            if (settings.UseUpgradeAssistant && IsLegacy(csproj))
             {
                 UpgradeAssistant.TryUpgrade(csproj, settings, result);
             }

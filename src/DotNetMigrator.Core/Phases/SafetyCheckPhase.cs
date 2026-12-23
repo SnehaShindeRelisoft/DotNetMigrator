@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using DotNetMigrator.Core.Infrastructure;
 
 namespace DotNetMigrator.Core.Phases;
 
@@ -37,44 +37,19 @@ public sealed class SafetyCheckPhase
 
     private static string GetPorcelainStatus(string directory)
     {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = "git",
-            WorkingDirectory = directory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var process = ExternalProcess.Run(
+            "git",
+            ["status", "--porcelain", "--untracked-files=normal"],
+            directory,
+            TimeSpan.FromSeconds(30));
 
-        startInfo.ArgumentList.Add("status");
-        startInfo.ArgumentList.Add("--porcelain");
-        startInfo.ArgumentList.Add("--untracked-files=normal");
-
-        try
-        {
-            using var process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException($"Failed to start git in '{directory}'.");
-
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
-            process.WaitForExit();
-
-            if (process.ExitCode != 0)
-            {
-                var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-                throw new InvalidOperationException(
-                    $"Unable to inspect Git status for '{directory}'. {detail.Trim()}");
-            }
-
-            return stdout.Trim();
-        }
-        catch (Exception ex) when (ex is not InvalidOperationException)
+        if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                $"Unable to run git for '{directory}'. Ensure Git is installed and on PATH.",
-                ex);
+                $"Unable to inspect Git status for '{directory}'. {process.CombinedOutput.Trim()}");
         }
+
+        return process.StandardOutput.Trim();
     }
 }
 

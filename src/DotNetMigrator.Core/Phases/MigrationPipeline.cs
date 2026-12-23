@@ -17,10 +17,11 @@ public sealed class MigrationPipeline
     {
         var analysisPhase = new AnalysisPhase();
         var safetyCheck = new SafetyCheckPhase();
+        var baselinePhase = new BaselinePhase();
         var structuring = new StructuringPhase();
         var catalog = new SemanticCatalogPhase();
         var web = new WebScaffoldPhase();
-        var validation = new ValidationPhase(new OpenAiSyntaxFixClient());
+        var validation = new ValidationPhase(SyntaxFixClientFactory.Create());
         var yaml = new YamlModernizePhase();
 
         var report = new MigrationRunReport
@@ -70,6 +71,21 @@ public sealed class MigrationPipeline
                 Console.WriteLine("  [git] Dry-run: safety check skipped.");
             }
 
+            Console.WriteLine("  [baseline] Phase 1.5 pre-migration build / tests");
+            var baseline = baselinePhase.Execute(target, analysis, settings, cancellationToken);
+            repoResult.Baseline = baseline;
+            Console.WriteLine($"        Baseline build: {DescribeBaselineBuild(baseline)}");
+            if (!string.IsNullOrWhiteSpace(baseline.BuildReason))
+            {
+                Console.WriteLine("        " + baseline.BuildReason);
+            }
+
+            Console.WriteLine($"        Baseline tests: {DescribeBaselineTests(baseline)}");
+            if (!string.IsNullOrWhiteSpace(baseline.TestReason))
+            {
+                Console.WriteLine("        " + baseline.TestReason);
+            }
+
             Console.WriteLine("  [project] Phase 2 SDK / TFM / packages / restore");
             var structured = structuring.Execute(target, settings);
             repoResult.ProjectsConverted = structured.ProjectsConverted;
@@ -103,6 +119,8 @@ public sealed class MigrationPipeline
                         .Take(12)
                         .ToList(),
                 };
+                repoResult.BaselineComparison.Details.Add(
+                    "Migration stopped at restore; migrated build/test comparison was not performed.");
                 report.Repositories.Add(repoResult);
                 continue;
             }
@@ -124,6 +142,12 @@ public sealed class MigrationPipeline
 
             Console.WriteLine("  [gates] Phase 5 build / tests / AI mop");
             repoResult.Validation = await validation.ExecuteAsync(target, settings, cancellationToken);
+            repoResult.BaselineComparison = BaselineComparer.Compare(repoResult.Baseline, repoResult.Validation);
+            foreach (var detail in repoResult.BaselineComparison.Details)
+            {
+                Console.WriteLine("        " + detail);
+            }
+
             if (!repoResult.Validation.FinalBuildSucceeded && !settings.DryRun)
             {
                 Console.WriteLine("        Build/test gate failed.");
@@ -155,4 +179,21 @@ public sealed class MigrationPipeline
 
         return report;
     }
+
+    private static string DescribeBaselineBuild(BaselineResult baseline) => baseline.BuildStatus switch
+    {
+        BaselineBuildStatus.Succeeded => "PASS",
+        BaselineBuildStatus.Failed => $"FAIL (exit {baseline.BuildExitCode})",
+        BaselineBuildStatus.Unavailable => "UNAVAILABLE",
+        _ => "SKIPPED",
+    };
+
+    private static string DescribeBaselineTests(BaselineResult baseline) => baseline.TestStatus switch
+    {
+        BaselineTestStatus.Passed => "PASS",
+        BaselineTestStatus.Failed => $"FAIL (exit {baseline.TestExitCode})",
+        BaselineTestStatus.NotApplicable => "N/A (no test projects)",
+        BaselineTestStatus.Unavailable => "UNAVAILABLE",
+        _ => "SKIPPED",
+    };
 }

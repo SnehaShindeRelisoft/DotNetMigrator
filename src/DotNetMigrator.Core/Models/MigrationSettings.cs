@@ -19,11 +19,13 @@ public sealed class MigrationSettings
 
     public bool RunTests { get; init; } = true;
 
+    public bool CaptureBaseline { get; init; } = true;
+
     public bool SkipAi { get; init; }
 
     public bool ScaffoldWeb { get; init; }
 
-    public bool ModernizeVeracodePipelines { get; init; }
+    public bool ModernizeVeracodePipelines { get; init; } = true;
 
     // When true, write YAML snapshot pairs (original/updated) under .dotnetmigrator/yaml-snapshots
     public bool EnableYamlSnapshots { get; init; }
